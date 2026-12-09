@@ -160,8 +160,10 @@ def execute_query_once(db_type: str, db_creds, query: str):
         if database_path != ":memory:" and not isinstance(database_path, str):
             raise ValueError("Database path must be a string or ':memory:'")
 
-        # DuckDB supports both file-based and in-memory databases
-        with duckdb.connect(database_path, read_only=True) as conn:
+        # DuckDB supports both file-based and in-memory databases;
+        # in-memory databases cannot be opened in read-only mode.
+        read_only = database_path != ":memory:"
+        with duckdb.connect(database_path, read_only=read_only) as conn:
             # Execute the query and fetch results
             result = conn.execute(query)
             colnames = (
@@ -365,8 +367,10 @@ async def async_execute_query_once(db_type: str, db_creds, query: str):
             raise ValueError("Database path must be a string or ':memory:'")
 
         # DuckDB doesn't have native async support, so we use asyncio.to_thread
+        read_only = database_path != ":memory:"
+
         def _execute_duckdb():
-            with duckdb.connect(database_path, read_only=True) as conn:
+            with duckdb.connect(database_path, read_only=read_only) as conn:
                 result = conn.execute(query)
                 colnames = (
                     [desc[0] for desc in result.description]

@@ -264,13 +264,25 @@ class DuckDBConnectorTestCase(unittest.TestCase):
     def test_generate_duckdb_schema_return_tables_only(self):
         defog = Defog(api_key="test_key", db_type="duckdb", db_creds=self.db_creds)
 
-        # Test returning table names only
+        # Test returning table names only (no duplicate main.* entries)
         tables = defog.generate_db_schema([], upload=False, return_tables_only=True)
 
         self.assertIsInstance(tables, list)
-        self.assertIn("users", tables)
-        self.assertIn("products", tables)
-        self.assertIn("test_schema.orders", tables)
+        self.assertEqual(sorted(tables), ["products", "test_schema.orders", "users"])
+
+    def test_execute_query_once_in_memory_database(self):
+        colnames, rows = execute_query_once(
+            "duckdb", {"database": ":memory:"}, "SELECT 1 AS one"
+        )
+        self.assertEqual(colnames, ["one"])
+        self.assertEqual(rows, [(1,)])
+
+    def test_generate_duckdb_schema_in_memory_database(self):
+        defog = Defog(
+            api_key="test_key", db_type="duckdb", db_creds={"database": ":memory:"}
+        )
+        tables = defog.generate_db_schema([], upload=False, return_tables_only=True)
+        self.assertEqual(tables, [])
 
     def test_memory_database_credentials(self):
         # Test with in-memory database
@@ -480,14 +492,38 @@ class AsyncDuckDBConnectorTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_async_generate_duckdb_schema_return_tables_only(self):
         defog = AsyncDefog(api_key="test_key", db_type="duckdb", db_creds=self.db_creds)
 
-        # Test returning table names only
+        # Test returning table names only (no duplicate main.* entries)
         tables = await defog.generate_db_schema(
             [], upload=False, return_tables_only=True
         )
 
         self.assertIsInstance(tables, list)
-        self.assertIn("async_users", tables)
-        self.assertIn("async_products", tables)
+        self.assertEqual(sorted(tables), ["async_products", "async_users"])
+
+    async def test_async_execute_query_once_in_memory_database(self):
+        colnames, rows = await async_execute_query_once(
+            "duckdb", {"database": ":memory:"}, "SELECT 42 AS answer"
+        )
+        self.assertEqual(colnames, ["answer"])
+        self.assertEqual(rows, [(42,)])
+
+    async def test_async_generate_duckdb_schema_in_memory_and_quoted_name(self):
+        defog = AsyncDefog(
+            api_key="test_key", db_type="duckdb", db_creds={"database": ":memory:"}
+        )
+        tables = await defog.generate_db_schema(
+            [], upload=False, return_tables_only=True
+        )
+        self.assertEqual(tables, [])
+
+        # Parameterized query handles quotes in table names safely without SQL errors.
+        defog_file = AsyncDefog(
+            api_key="test_key", db_type="duckdb", db_creds=self.db_creds
+        )
+        schema = await defog_file.generate_db_schema(
+            ["users' OR '1'='1"], upload=False, scan=False
+        )
+        self.assertEqual(schema, {})
 
 
 if __name__ == "__main__":

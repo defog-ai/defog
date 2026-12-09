@@ -984,31 +984,24 @@ async def generate_duckdb_schema(
     # DuckDB doesn't have native async support, so we use asyncio.to_thread
     def _get_schema():
         nonlocal tables  # Make tables accessible from outer scope
-        conn = duckdb.connect(database_path, read_only=True)
+        conn = duckdb.connect(database_path, read_only=(database_path != ":memory:"))
         schemas = {}
 
         try:
             if len(tables) == 0:
                 # Get all tables (DuckDB supports schemas, so we need to check all schemas)
                 tables_query = """
-                SELECT table_schema || '.' || table_name as full_table_name
-                FROM information_schema.tables 
+                SELECT table_schema, table_name
+                FROM information_schema.tables
                 WHERE table_type = 'BASE TABLE'
                 AND table_schema NOT IN ('information_schema', 'pg_catalog')
+                ORDER BY table_schema, table_name
                 """
                 tables_result = conn.execute(tables_query).fetchall()
-                all_tables = [row[0] for row in tables_result]
-
-                # For tables in the main schema, also add without schema prefix
-                main_tables = conn.execute(
-                    """
-                    SELECT table_name 
-                    FROM information_schema.tables 
-                    WHERE table_type = 'BASE TABLE' 
-                    AND table_schema = 'main'
-                """
-                ).fetchall()
-                all_tables.extend([row[0] for row in main_tables])
+                all_tables = [
+                    row[1] if row[0] == "main" else f"{row[0]}.{row[1]}"
+                    for row in tables_result
+                ]
 
                 if return_tables_only:
                     return all_tables
@@ -1019,26 +1012,29 @@ async def generate_duckdb_schema(
 
             # Get the schema for each table
             for table_name in tables:
-                # Handle both schema.table and table formats
+                # Handle both schema.table and table formats with parameterized queries
                 if "." in table_name:
                     schema_name, table_only = table_name.split(".", 1)
-                    columns_query = f"""
-                    SELECT column_name, data_type 
-                    FROM information_schema.columns 
-                    WHERE table_schema = '{schema_name}' 
-                    AND table_name = '{table_only}'
+                    columns_query = """
+                    SELECT column_name, data_type
+                    FROM information_schema.columns
+                    WHERE table_schema = ?
+                    AND table_name = ?
                     ORDER BY ordinal_position
                     """
+                    rows = conn.execute(
+                        columns_query, (schema_name, table_only)
+                    ).fetchall()
                 else:
-                    columns_query = f"""
-                    SELECT column_name, data_type 
-                    FROM information_schema.columns 
-                    WHERE table_name = '{table_name}'
-                    AND table_schema = 'main'
+                    columns_query = """
+                    SELECT column_name, data_type
+                    FROM information_schema.columns
+                    WHERE table_name = ?
+                    AND table_schema = ?
                     ORDER BY ordinal_position
                     """
+                    rows = conn.execute(columns_query, (table_name, "main")).fetchall()
 
-                rows = conn.execute(columns_query).fetchall()
                 rows = [{"column_name": row[0], "data_type": row[1]} for row in rows]
 
                 if scan:

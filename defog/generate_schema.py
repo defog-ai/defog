@@ -1219,122 +1219,115 @@ def generate_duckdb_schema(
         ) from e
 
     database_path = self.db_creds.get("database", ":memory:")
-    conn = duckdb.connect(database_path, read_only=True)
+    conn = duckdb.connect(database_path, read_only=(database_path != ":memory:"))
     schemas = {}
 
-    if len(tables) == 0:
-        # Get all tables (DuckDB supports schemas, so we need to check all schemas)
-        tables_query = """
-        SELECT table_schema || '.' || table_name as full_table_name
-        FROM information_schema.tables 
-        WHERE table_type = 'BASE TABLE'
-        AND table_schema NOT IN ('information_schema', 'pg_catalog')
-        """
-        tables_result = conn.execute(tables_query).fetchall()
-        tables = [row[0] for row in tables_result]
-
-        # For tables in the main schema, also add without schema prefix
-        main_tables = conn.execute(
+    try:
+        if len(tables) == 0:
+            # Get all tables (DuckDB supports schemas, so we need to check all schemas)
+            tables_query = """
+            SELECT table_schema, table_name
+            FROM information_schema.tables
+            WHERE table_type = 'BASE TABLE'
+            AND table_schema NOT IN ('information_schema', 'pg_catalog')
+            ORDER BY table_schema, table_name
             """
-            SELECT table_name 
-            FROM information_schema.tables 
-            WHERE table_type = 'BASE TABLE' 
-            AND table_schema = 'main'
-        """
-        ).fetchall()
-        tables.extend([row[0] for row in main_tables])
+            tables_result = conn.execute(tables_query).fetchall()
+            tables = [
+                row[1] if row[0] == "main" else f"{row[0]}.{row[1]}"
+                for row in tables_result
+            ]
 
-    if return_tables_only:
-        conn.close()
-        return tables
+        if return_tables_only:
+            return tables
 
-    # Run self-documentation if requested
-    if self_document:
-        print("Running LLM-powered schema documentation for DuckDB...")
-        try:
-            # Create documentation config
-            config = DocumentationConfig()
-            if documentation_config:
-                for key, value in documentation_config.items():
-                    if hasattr(config, key):
-                        setattr(config, key, value)
-
-            # Run async documentation with proper async handling
-            documentation = _run_async_documentation(
-                "duckdb", self.db_creds, tables, config
-            )
-            print(f"Schema documentation completed for {len(documentation)} tables.")
-        except Exception as e:
-            print(f"Warning: Schema documentation failed: {e}")
-
-    print("Getting schema for each table that you selected...")
-    # Get the schema for each table
-    for table_name in tables:
-        # Handle both schema.table and table formats with proper parameterization
-        try:
-            # Validate table name for safety
+        # Run self-documentation if requested
+        if self_document:
+            print("Running LLM-powered schema documentation for DuckDB...")
             try:
-                _validate_sql_identifier(table_name)
-            except ValueError as e:
-                print(f"Warning: Skipping table {table_name}: {e}")
-                continue
+                # Create documentation config
+                config = DocumentationConfig()
+                if documentation_config:
+                    for key, value in documentation_config.items():
+                        if hasattr(config, key):
+                            setattr(config, key, value)
 
-            if "." in table_name:
-                schema_name, table_only = table_name.split(".", 1)
-                # Validate both parts
+                # Run async documentation with proper async handling
+                documentation = _run_async_documentation(
+                    "duckdb", self.db_creds, tables, config
+                )
+                print(f"Schema documentation completed for {len(documentation)} tables.")
+            except Exception as e:
+                print(f"Warning: Schema documentation failed: {e}")
+
+        print("Getting schema for each table that you selected...")
+        # Get the schema for each table
+        for table_name in tables:
+            # Handle both schema.table and table formats with proper parameterization
+            try:
+                # Validate table name for safety
                 try:
-                    schema_name = _validate_sql_identifier(schema_name)
-                    table_only = _validate_sql_identifier(table_only)
+                    _validate_sql_identifier(table_name)
                 except ValueError as e:
                     print(f"Warning: Skipping table {table_name}: {e}")
                     continue
 
-                columns_query = """
-                SELECT column_name, data_type 
-                FROM information_schema.columns 
-                WHERE table_schema = ? 
-                AND table_name = ?
-                ORDER BY ordinal_position
-                """
-                rows = conn.execute(columns_query, (schema_name, table_only)).fetchall()
-            else:
-                columns_query = """
-                SELECT column_name, data_type 
-                FROM information_schema.columns 
-                WHERE table_name = ?
-                AND table_schema = ?
-                ORDER BY ordinal_position
-                """
-                rows = conn.execute(columns_query, (table_name, "main")).fetchall()
-        except Exception as e:
-            print(f"Warning: Could not retrieve columns for {table_name}: {e}")
-            continue
-        rows = [{"column_name": row[0], "data_type": row[1]} for row in rows]
+                if "." in table_name:
+                    schema_name, table_only = table_name.split(".", 1)
+                    # Validate both parts
+                    try:
+                        schema_name = _validate_sql_identifier(schema_name)
+                        table_only = _validate_sql_identifier(table_only)
+                    except ValueError as e:
+                        print(f"Warning: Skipping table {table_name}: {e}")
+                        continue
 
-        if scan:
-            # Create a cursor-like object for DuckDB compatibility
-            class DuckDBCursor:
-                def __init__(self, connection):
-                    self.connection = connection
+                    columns_query = """
+                    SELECT column_name, data_type 
+                    FROM information_schema.columns 
+                    WHERE table_schema = ? 
+                    AND table_name = ?
+                    ORDER BY ordinal_position
+                    """
+                    rows = conn.execute(columns_query, (schema_name, table_only)).fetchall()
+                else:
+                    columns_query = """
+                    SELECT column_name, data_type 
+                    FROM information_schema.columns 
+                    WHERE table_name = ?
+                    AND table_schema = ?
+                    ORDER BY ordinal_position
+                    """
+                    rows = conn.execute(columns_query, (table_name, "main")).fetchall()
+            except Exception as e:
+                print(f"Warning: Could not retrieve columns for {table_name}: {e}")
+                continue
+            rows = [{"column_name": row[0], "data_type": row[1]} for row in rows]
 
-                def execute(self, query):
-                    self.result = self.connection.execute(query)
+            if scan:
+                # Create a cursor-like object for DuckDB compatibility
+                class DuckDBCursor:
+                    def __init__(self, connection):
+                        self.connection = connection
 
-                def fetchall(self):
-                    return self.result.fetchall()
+                    def execute(self, query):
+                        self.result = self.connection.execute(query)
 
-            cursor = DuckDBCursor(conn)
-            rows = identify_categorical_columns(cursor, table_name, rows)
+                    def fetchall(self):
+                        return self.result.fetchall()
 
-        if len(rows) > 0:
-            # Create table schema with table description (DuckDB has limited comment support)
-            table_schema = {
-                "table_description": "",  # DuckDB doesn't have native table comment support
-                "columns": rows,
-            }
-            schemas[table_name] = table_schema
+                cursor = DuckDBCursor(conn)
+                rows = identify_categorical_columns(cursor, table_name, rows)
 
-    conn.close()
+            if len(rows) > 0:
+                # Create table schema with table description (DuckDB has limited comment support)
+                table_schema = {
+                    "table_description": "",  # DuckDB doesn't have native table comment support
+                    "columns": rows,
+                }
+                schemas[table_name] = table_schema
+    finally:
+        conn.close()
 
     if upload:
         print(
