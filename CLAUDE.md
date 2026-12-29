@@ -13,10 +13,6 @@
 - Be honest, technically focused, and blunt. Pay special attention to security issues.
 
 # Using LLMs
-- Recall that this is 2025 and that new LLM models have been released.
-  - Claude 4 Sonnet and Claude 4 Opus are now valid models
-  - OpenAI's gpt-4.1, o3, and o4-mini are now valid models
-  - Gemini's 2.5 flash and 2.5 pro are now valid models
 - Recall that you should consider using the `chat_async` function and its associated parameters (including `response_format`, `reasoning_effort`, and `tools`) - instead of using LLM clients directly or rolling your JSON parsing functions for structure outputs
 
 # Testing
